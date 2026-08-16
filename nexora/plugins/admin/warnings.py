@@ -45,7 +45,7 @@ def register_warning_handlers(app):
 
         return message.reply_to_message.from_user
 
-    @app.on_message(filters.command("warn"))
+    @app.on_message(filters.command("warn"), group=30)
     async def warn_user(client, message: Message):
 
         print(f"⚠️ /warn received | chat={message.chat.id}")
@@ -182,7 +182,7 @@ def register_warning_handlers(app):
     # WARNS
     # ─────────────────────────
 
-    @app.on_message(filters.command("warns"))
+    @app.on_message(filters.command("warns"), group=30)
     async def show_warnings(client, message: Message):
 
         if not await check_admin(client, message):
@@ -222,7 +222,7 @@ def register_warning_handlers(app):
     # UNWARN
     # ─────────────────────────
 
-    @app.on_message(filters.command("unwarn"))
+    @app.on_message(filters.command("unwarn"), group=30)
     async def unwarn_user(client, message: Message):
 
         if not await check_admin(client, message):
@@ -259,7 +259,7 @@ def register_warning_handlers(app):
     # RESET WARNS
     # ─────────────────────────
 
-    @app.on_message(filters.command("resetwarns"))
+    @app.on_message(filters.command("resetwarns"), group=30)
     async def reset_user_warnings(client, message: Message):
 
         if not await check_admin(client, message):

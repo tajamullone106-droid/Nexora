@@ -5,8 +5,27 @@ from pyrogram.enums import ChatType
 from pyrogram.types import ChatPermissions
 
 from nexora.config import API_ID, API_HASH, BOT_TOKEN
+
 from nexora.plugins.admin import warnings
+
+from nexora.plugins.admin import antiflood
+
+from nexora.plugins.admin import antilink
+
 from nexora.plugins.core import group
+
+from nexora.plugins.admin import badwords
+
+from nexora.plugins.admin import welcome
+
+from nexora.plugins.admin import goodbye
+
+from nexora.plugins.admin import antipromo
+
+from nexora.plugins.core import usercache
+
+from nexora.plugins.admin import filters as filter_plugin
+
 from nexora.plugins.admin import moderation
 
 from nexora.database.warnings import (
@@ -88,12 +107,16 @@ async def bot_added(client, message):
     )
 
 
-# Load moderation handlers
 moderation.register_admin_handlers(app)
-
-# Load warning handlers
 warnings.register_warning_handlers(app)
-
+filter_plugin.register_filter_handlers(app)
+antiflood.register_antiflood_handlers(app)
+antilink.register_antilink_handlers(app)
+badwords.register_badword_handlers(app)
+welcome.register_welcome_handlers(app)
+goodbye.register_goodbye_handlers(app)
+antipromo.register_antipromo_handlers(app)
+usercache.register_usercache_handlers(app)
 
 async def temporary_mute_watcher():
     print("⏱️ Temporary mute watcher started")

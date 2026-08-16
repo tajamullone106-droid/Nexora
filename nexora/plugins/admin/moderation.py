@@ -34,13 +34,45 @@ def register_admin_handlers(app):
         return True
 
     async def get_target(message):
-        if not message.reply_to_message:
-            await message.reply_text(
-                "⚠️ **Reply to a user's message.**"
-            )
-            return None
+        # 1. Reply to a user's message
+        if message.reply_to_message:
+            target = message.reply_to_message.from_user
 
-        return message.reply_to_message.from_user
+            if target:
+                return target
+
+        # 2. Username / ID / mention supplied after command
+        if len(message.command) >= 2:
+            argument = message.command[1].strip()
+
+            # Remove @ from username
+            username = argument.lstrip("@")
+
+            try:
+                target = await message._client.get_users(username)
+                return target
+            except Exception:
+                pass
+
+        # 3. Telegram text mention
+        # Works even when the user has NO username.
+        text = message.text or message.caption or ""
+
+        entities = message.entities or message.caption_entities or []
+
+        for entity in entities:
+            if str(entity.type) == "MessageEntityType.TEXT_MENTION":
+                if entity.user:
+                    return entity.user
+
+        await message.reply_text(
+            "⚠️ **Reply to a user's message or mention a user.**\\n\\n"
+            "Examples:\\n"
+            "`/ban @username`\\n"
+            "`/ban` → reply to user"
+        )
+
+        return None
 
     async def is_target_admin(client, message, user_id):
         member = await client.get_chat_member(
@@ -618,39 +650,114 @@ def register_admin_handlers(app):
     # ─────────────────────────────
     # LOCK
     # ─────────────────────────────
+
     @app.on_message(filters.command("lock"))
-    async def lock_chat(client, message: Message):
+    async def lock_content(client, message: Message):
         print(f"🔒 /lock received | chat={message.chat.id}")
 
         if not await check_admin(client, message):
             return
 
-        try:
+        if len(message.command) < 2:
+            await message.reply_text(
+                "⚠️ **Usage:**\n"
+                "`/lock all`\n"
+                "`/lock media`\n"
+                "`/lock stickers`\n"
+                "`/lock gifs`\n"
+                "`/lock links`"
+            )
+            return
+
+        lock_type = message.command[1].lower()
+
+        if lock_type not in (
+            "all",
+            "media",
+            "stickers",
+            "gifs",
+            "links",
+        ):
+            await message.reply_text(
+                "⚠️ **Unknown lock type.**"
+            )
+            return
+
+        from nexora.database.mongo import get_db
+
+        db = await get_db()
+
+        # FULL CHAT LOCK
+        if lock_type == "all":
             await client.set_chat_permissions(
                 message.chat.id,
                 ChatPermissions(
-                    can_send_messages=False
+                    can_send_messages=False,
+                    can_send_media_messages=False,
+                    can_send_other_messages=False,
+                    can_add_web_page_previews=False,
                 ),
+            )
+
+            await db["locks"].update_one(
+                {"chat_id": message.chat.id},
+                {
+                    "$set": {
+                        "locks": [
+                            "media",
+                            "stickers",
+                            "gifs",
+                            "links",
+                        ],
+                        "all_locked": True,
+                    }
+                },
+                upsert=True,
             )
 
             await message.reply_text(
                 "🔒 **Chat locked.**\n\n"
-                "👥 Members can no longer send messages."
+                "🚫 Members cannot send messages.\n"
+                "🚫 Media locked.\n"
+                "🚫 Stickers locked.\n"
+                "🚫 GIFs locked.\n"
+                "🚫 Links locked.\n\n"
+                "👑 **Admins can still talk.**"
             )
 
-            print(f"✅ Locked chat {message.chat.id}")
-
-        except Exception as e:
-            print(f"❌ Lock error: {e}")
-
-            await message.reply_text(
-                "❌ **Failed to lock the chat.**\n"
-                "Make sure Nexora has permission to restrict members."
+            print(
+                f"🔒 Full chat lock enabled "
+                f"in {message.chat.id}"
             )
+            return
+
+        # INDIVIDUAL LOCK
+        await db["locks"].update_one(
+            {"chat_id": message.chat.id},
+            {
+                "$addToSet": {
+                    "locks": lock_type
+                },
+                "$set": {
+                    "all_locked": False
+                },
+            },
+            upsert=True,
+        )
+
+        await message.reply_text(
+            f"🔒 **{lock_type.title()} lock enabled.**"
+        )
+
+        print(
+            f"✅ Locked {lock_type} "
+            f"in {message.chat.id}"
+        )
 
     # ─────────────────────────────
     # UNLOCK
     # ─────────────────────────────
+
     @app.on_message(filters.command("unlock"))
     async def unlock_chat(client, message: Message):
         print(f"🔓 /unlock received | chat={message.chat.id}")
@@ -658,30 +765,80 @@ def register_admin_handlers(app):
         if not await check_admin(client, message):
             return
 
-        try:
-            await client.set_chat_permissions(
-                message.chat.id,
-                ChatPermissions(
-                    can_send_messages=True,
-                    can_send_media_messages=True,
-                    can_send_other_messages=True,
-                    can_add_web_page_previews=True,
-                ),
-            )
+        from nexora.database.mongo import get_db
 
-            await message.reply_text(
-                "🔓 **Chat unlocked.**\n\n"
-                "👥 Members can send messages again."
-            )
+        db = await get_db()
 
-            print(f"✅ Unlocked chat {message.chat.id}")
+        # /unlock media
+        # /unlock stickers
+        # /unlock gifs
 
-        except Exception as e:
-            print(f"❌ Unlock error: {e}")
+        if len(message.command) > 1:
+            unlock_type = message.command[1].lower()
 
-            await message.reply_text(
-                "❌ **Failed to unlock the chat.**"
-            )
+            if unlock_type in (
+                "media",
+                "stickers",
+                "gifs",
+                "links",
+            ):
+                await db["locks"].update_one(
+                    {"chat_id": message.chat.id},
+                    {
+                        "$pull": {
+                            "locks": unlock_type
+                        }
+                    },
+                )
+
+                await message.reply_text(
+                    f"🔓 **{unlock_type.title()} unlocked.**"
+                )
+
+                print(
+                    f"✅ Unlocked {unlock_type} "
+                    f"in {message.chat.id}"
+                )
+                return
+
+            if unlock_type != "all":
+                await message.reply_text(
+                    "⚠️ **Unknown unlock type.**"
+                )
+                return
+
+        # /unlock all
+        await client.set_chat_permissions(
+            message.chat.id,
+            ChatPermissions(
+                can_send_messages=True,
+                can_send_media_messages=True,
+                can_send_other_messages=True,
+                can_add_web_page_previews=True,
+            ),
+        )
+
+        await db["locks"].update_one(
+            {"chat_id": message.chat.id},
+            {
+                "$set": {
+                    "locks": [],
+                    "all_locked": False,
+                }
+            },
+            upsert=True,
+        )
+
+        await message.reply_text(
+            "🔓 **Chat unlocked.**\n\n"
+            "👥 Members can send messages again."
+        )
+
+        print(
+            f"✅ Full chat unlock "
+            f"in {message.chat.id}"
+        )
+   
     # ─────────────────────────────
     # PROMOTE
     # ─────────────────────────────
@@ -817,57 +974,176 @@ def register_admin_handlers(app):
     # ─────────────────────────────
     # ID
     # ─────────────────────────────
-    @app.on_message(filters.command("id"))
+    @app.on_message(filters.command("id"), group=30)
     async def show_id(client, message: Message):
         print(f"🆔 /id received | chat={message.chat.id}")
 
-        # Reply to a user
-        if message.reply_to_message:
-            target = message.reply_to_message.from_user
+        try:
+            # /id @username
+            if len(message.command) >= 2:
+                username = message.command[1].strip()
 
-            if target:
+                if username.startswith("@"):
+                    username = username[1:]
+
+                target = await client.get_users(username)
+
+                display_username = (
+                    f"@{target.username}"
+                    if target.username
+                    else "None"
+                )
+
                 await message.reply_text(
                     "🆔 **User Information**\n\n"
-                    f"👤 Name: {target.mention}\n"
-                    f"🔢 User ID: `{target.id}`\n"
-                    f"💬 Chat ID: `{message.chat.id}`"
+                    f"👤 **Name:** {target.mention}\n"
+                    f"🔗 **Username:** {display_username}\n"
+                    f"🔢 **User ID:** `{target.id}`\n"
+                    f"💬 **Chat ID:** `{message.chat.id}`"
                 )
                 return
 
-        # No reply
-        if message.from_user:
-            await message.reply_text(
-                "🆔 **ID Information**\n\n"
-                f"👤 Your ID: `{message.from_user.id}`\n"
-                f"💬 Chat ID: `{message.chat.id}`"
+            # Reply to a user
+            if message.reply_to_message:
+                target = message.reply_to_message.from_user
+
+                if target:
+                    display_username = (
+                        f"@{target.username}"
+                        if target.username
+                        else "None"
+                    )
+
+                    await message.reply_text(
+                        "🆔 **User Information**\n\n"
+                        f"👤 **Name:** {target.mention}\n"
+                        f"🔗 **Username:** {display_username}\n"
+                        f"🔢 **User ID:** `{target.id}`\n"
+                        f"💬 **Chat ID:** `{message.chat.id}`"
+                    )
+                    return
+
+            # No target → own ID
+            if message.from_user:
+                await message.reply_text(
+                    "🆔 **ID Information**\n\n"
+                    f"👤 **Your ID:** `{message.from_user.id}`\n"
+                    f"💬 **Chat ID:** `{message.chat.id}`"
+                )
+            else:
+                await message.reply_text(
+                    f"💬 **Chat ID:** `{message.chat.id}`"
+                )
+
+        except Exception as e:
+            print(
+                f"❌ ID error: "
+                f"{type(e).__name__}: {e}"
             )
-        else:
+
             await message.reply_text(
-                f"💬 **Chat ID:** `{message.chat.id}`"
+                "❌ **User not found.**\n\n"
+                "Make sure the username is correct."
             )
+
     # ─────────────────────────────
     # INFO
     # ─────────────────────────────
-    @app.on_message(filters.command("info"))
+    @app.on_message(filters.command("info"), group=30)
     async def user_info(client, message: Message):
         print(f"ℹ️ /info received | chat={message.chat.id}")
 
-        if message.reply_to_message:
-            target = message.reply_to_message.from_user
-        else:
-            target = message.from_user
-
-        if not target:
-            await message.reply_text(
-                "❌ **Unable to identify the user.**"
-            )
-            return
-
         try:
-            member = await client.get_chat_member(
-                message.chat.id,
-                target.id,
-            )
+            target = None
+            cached = None
+
+            # /info <user_id>
+            if len(message.command) >= 2:
+                try:
+                    user_id = int(message.command[1])
+                except ValueError:
+                    await message.reply_text(
+                        "⚠️ **Invalid user ID.**"
+                    )
+                    return
+
+                # First try Telegram
+                try:
+                    target = await client.get_users(user_id)
+                except Exception:
+                    target = None
+
+                # If Telegram can't resolve them, use our database
+                if not target:
+                    from nexora.database.mongo import get_db
+
+                    db = await get_db()
+
+                    cached = await db["users"].find_one(
+                        {"user_id": user_id}
+                    )
+
+                    if not cached:
+                        await message.reply_text(
+                            "❌ **I don't have information "
+                            "about this user yet.**\n\n"
+                            "Nexora can only show users "
+                            "that it has previously seen."
+                        )
+                        return
+
+            # Reply to a user
+            elif message.reply_to_message:
+                target = message.reply_to_message.from_user
+
+            # /info without target
+            else:
+                target = message.from_user
+
+            # Build information from cached data if necessary
+            if cached:
+                user_id = cached.get("user_id")
+                first_name = cached.get("first_name") or "Unknown"
+                last_name = cached.get("last_name") or ""
+                username_value = cached.get("username") or ""
+                is_bot = cached.get("is_bot", False)
+
+                display_name = (
+                    f"{first_name} {last_name}".strip()
+                )
+
+                username = (
+                    f"@{username_value}"
+                    if username_value
+                    else "None"
+                )
+
+                user_link = (
+                    f"tg://user?id={user_id}"
+                )
+
+                status = "🚪 Not in chat"
+
+                await message.reply_text(
+                    "ℹ️ **User Information**\n\n"
+                    f"👤 **Name:** {display_name}\n"
+                    f"🔗 **Username:** `{username}`\n"
+                    f"🆔 **User ID:** `{user_id}`\n"
+                    f"🔗 **User Link:** `{user_link}`\n"
+                    f"📊 **Status:** {status}\n"
+                    f"🤖 **Bot:** `{'Yes' if is_bot else 'No'}`"
+                )
+
+                print(
+                    f"✅ Cached info shown for {user_id}"
+                )
+                return
+
+            if not target:
+                await message.reply_text(
+                    "❌ **Unable to identify the user.**"
+                )
+                return
 
             username = (
                 f"@{target.username}"
@@ -875,37 +1151,54 @@ def register_admin_handlers(app):
                 else "None"
             )
 
-            if member.status == ChatMemberStatus.OWNER:
-                status = "👑 Owner"
-            elif member.status == ChatMemberStatus.ADMINISTRATOR:
-                status = "🛡️ Administrator"
-            elif member.status == ChatMemberStatus.RESTRICTED:
-                status = "🔇 Restricted"
-            elif member.status == ChatMemberStatus.BANNED:
-                status = "🚫 Banned"
-            elif member.status == ChatMemberStatus.LEFT:
-                status = "🚪 Left"
-            else:
-                status = "👤 Member"
+            try:
+                member = await client.get_chat_member(
+                    message.chat.id,
+                    target.id,
+                )
+
+                if member.status == ChatMemberStatus.OWNER:
+                    status = "👑 Owner"
+                elif member.status == ChatMemberStatus.ADMINISTRATOR:
+                    status = "🛡️ Administrator"
+                elif member.status == ChatMemberStatus.RESTRICTED:
+                    status = "🔇 Restricted"
+                elif member.status == ChatMemberStatus.BANNED:
+                    status = "🚫 Banned"
+                elif member.status == ChatMemberStatus.LEFT:
+                    status = "🚪 Left"
+                else:
+                    status = "👤 Member"
+
+            except Exception:
+                status = "👤 Not a group member"
 
             await message.reply_text(
                 "ℹ️ **User Information**\n\n"
                 f"👤 **Name:** {target.mention}\n"
                 f"🔗 **Username:** `{username}`\n"
                 f"🆔 **User ID:** `{target.id}`\n"
+                f"🔗 **User Link:** "
+                f"`tg://user?id={target.id}`\n"
                 f"📊 **Status:** {status}\n"
                 f"🤖 **Bot:** `{'Yes' if target.is_bot else 'No'}`\n"
                 f"💬 **Chat ID:** `{message.chat.id}`"
             )
 
-            print(f"✅ Info shown for {target.id}")
+            print(
+                f"✅ Info shown for {target.id}"
+            )
 
         except Exception as e:
-            print(f"❌ Info error: {e}")
+            print(
+                f"❌ Info error: "
+                f"{type(e).__name__}: {e}"
+            )
 
             await message.reply_text(
                 "❌ **Failed to retrieve user information.**"
-            )   
+            )
+
     # ─────────────────────────────
     # ADMINS
     # ─────────────────────────────
@@ -1049,6 +1342,82 @@ def register_admin_handlers(app):
 
             await message.reply_text(
                 "❌ **Failed to retrieve the group rules.**"
+            )
+    # ─────────────────────────────
+    # URL / LINK LOCK FILTER
+    # ─────────────────────────────
+
+    @app.on_message(filters.group)
+    async def link_lock_filter(client, message: Message):
+        try:
+            if not message.from_user:
+                return
+
+            from nexora.database.mongo import get_db
+
+            db = await get_db()
+
+            data = await db["locks"].find_one(
+                {"chat_id": message.chat.id}
+            )
+
+            if not data:
+                return
+
+            locks = data.get("locks", [])
+
+            if "links" not in locks:
+                return
+
+            member = await client.get_chat_member(
+                message.chat.id,
+                message.from_user.id,
+            )
+
+            if member.status in (
+                ChatMemberStatus.ADMINISTRATOR,
+                ChatMemberStatus.OWNER,
+            ):
+                return
+
+            has_link = False
+
+            if message.entities:
+                for entity in message.entities:
+                    if entity.type in (
+                        "url",
+                        "text_link",
+                    ):
+                        has_link = True
+                        break
+
+            if not has_link and message.text:
+                text = message.text.lower()
+
+                if (
+                    "http://" in text
+                    or "https://" in text
+                    or "www." in text
+                    or "t.me/" in text
+                    or "telegram.me/" in text
+                ):
+                    has_link = True
+
+            if not has_link:
+                return
+
+            await message.delete()
+
+            print(
+                f"🔗 Deleted locked link from "
+                f"{message.from_user.id} "
+                f"in {message.chat.id}"
+            )
+
+        except Exception as e:
+            print(
+                f"❌ Link lock error: "
+                f"{type(e).__name__}: {e}"
             )
 
     print("🛡️ Moderation handlers loaded")
