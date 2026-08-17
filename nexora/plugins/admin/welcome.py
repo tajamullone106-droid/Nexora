@@ -1,5 +1,6 @@
 from pyrogram import filters
 from pyrogram.types import Message
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from pyrogram.enums import ChatMemberStatus
 
 from nexora.database.mongo import get_db
@@ -213,7 +214,8 @@ def register_welcome_handlers(app):
         )
 
     # ─────────────────────────────
-    # NEW MEMBER WELCOME
+    # ─────────────────────────────
+    # NEW MEMBER / BOT WELCOME
     # ─────────────────────────────
 
     @app.on_message(
@@ -224,39 +226,87 @@ def register_welcome_handlers(app):
         client,
         message: Message,
     ):
-        welcome = await get_welcome(
-            message.chat.id
-        )
-
-        if not welcome:
-            welcome = DEFAULT_WELCOME
-
         me = await client.get_me()
 
         for user in message.new_chat_members:
 
-            if user.id == me.id:
-                continue
-
-            text = format_welcome(
-                welcome,
-                user,
-                message.chat,
-            )
-
             try:
-                await message.reply_text(
-                    text
-                )
+                # ─────────────────────────
+                # NEXORA WAS ADDED
+                # ─────────────────────────
+                if user.id == me.id:
+                    text = (
+                        "🛡️ **Thanks for adding Nexora!**\n\n"
+                        f"👥 **Group:** {message.chat.title or 'this group'}\n\n"
+                        "✨ I'm here to help keep your group clean and protected.\n\n"
+                        "🔒 **Protection**\n"
+                        "• Bad-word filtering\n"
+                        "• Spam & link protection\n"
+                        "• Member moderation\n"
+                        "• Warnings, mutes, bans & kicks\n"
+                        "• Message cleanup & management\n\n"
+                        "⚙️ **Important:**\n"
+                        "Please give Nexora the required admin permissions "
+                        "to work properly.\n\n"
+                        "📖 Use `/help` to see all available commands."
+                    )
 
-                print(
-                    f"👋 Welcomed user={user.id} "
-                    f"in chat={message.chat.id}"
-                )
+                    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+                    keyboard = InlineKeyboardMarkup(
+                        [
+                            [
+                                InlineKeyboardButton(
+                                    "➕ Add Me to a Group",
+                                    url=f"https://t.me/{me.username}?startgroup=true"
+                                )
+                            ],
+                            [
+                                InlineKeyboardButton(
+                                    "📖 Help & Commands",
+                                    url=f"https://t.me/{me.username}?start=help"
+                                )
+                            ]
+                        ]
+                    )
+
+                    await message.reply_text(
+                        text,
+                        reply_markup=keyboard
+                    )
+
+                    print(
+                        f"🛡️ Nexora added to "
+                        f"chat={message.chat.id}"
+                    )
+
+                # ─────────────────────────
+                # NORMAL NEW MEMBER
+                # ─────────────────────────
+                else:
+                    welcome = await get_welcome(
+                        message.chat.id
+                    )
+
+                    if not welcome:
+                        welcome = DEFAULT_WELCOME
+
+                    text = format_welcome(
+                        welcome,
+                        user,
+                        message.chat,
+                    )
+
+                    await message.reply_text(text)
+
+                    print(
+                        f"👋 Welcomed user={user.id} "
+                        f"in chat={message.chat.id}"
+                    )
 
             except Exception as e:
                 print(
-                    f"❌ Welcome error: "
+                    f"❌  Welcome error: "
                     f"{type(e).__name__}: {e}"
                 )
 

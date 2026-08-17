@@ -1,75 +1,79 @@
 import re
+import asyncio
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from pyrogram import filters
 from pyrogram.types import Message
 from pyrogram.enums import ChatMemberStatus
 
-from nexora.database.warnings import (
-    add_warning,
-    get_warnings,
-)
 from nexora.database.mongo import get_db
+from nexora.database.warnings import add_warning, get_warnings
 
+
+# ============================================================
+# BAD WORDS
+# ============================================================
 
 BAD_WORDS = {
-   "asshole",
+    # English
+    "asshole",
     "bastard",
     "bitch",
     "bullshit",
-    "chutiya",
-    "gadha",
-    "gaand",
-    "gandu",
-    "harami",
+    "fuck",
+    "fucker",
+    "fucking",
+    "motherfucker",
+    "shit",
+    "stupid",
     "idiot",
+    "sex",
+
+    # Hindi / Hinglish
+    "chutiya",
+    "chut",
+    "gadha",
+    "gandu",
+    "gaand",
+    "harami",
     "kamina",
     "kamine",
     "kutte",
     "kutta",
     "madarchod",
+    "madarchood",
     "mc",
-    "pagal",
-    "randi",
-    "saala",
-    "sala",
-    "stupid",
-    "teri maa",
-    "ullu",
     "bc",
     "bsdk",
     "bkl",
+    "pagal",
+    "randi",
+    "raand",
+    "saala",
+    "sala",
     "chod",
     "chud",
-    "fuck",
-    "fucker",
-    "motherfucker",
-    "shit",
-    "chut",
-    "bosdike",
     "lund",
-    "raand",
-    "randi",
-    "gaand",
-    "madarchood",
+    "gandwe",
+    "bhadwe",
     "behnchood",
-    "bkl",
-    "mc",
-    "bc",
-    "gandwe"
-    "bhadwe"
-    "sex"
-    "Chuddu"
-    "Bhenkilodi"
-    "Bhenkelode"
-    "Randike"
-    "Chudlandi"
+    "bhenchood",
+    "bhenkilodi",
+    "bhenkelode",
+    "randike",
+    "chuddu",
+    "chudlandi",
+    "teri maa",
 }
 
 
-def normalize_text(text):
+# ============================================================
+# TEXT NORMALIZER
+# ============================================================
+
+def normalize_text(text: str) -> str:
     text = text.lower()
 
-    # Common character substitutions
     replacements = {
         "0": "o",
         "1": "i",
@@ -84,42 +88,33 @@ def normalize_text(text):
     for old, new in replacements.items():
         text = text.replace(old, new)
 
-    # Remove zero-width / invisible characters
+    # Remove invisible characters
     text = re.sub(
         r"[\u200b-\u200f\u2060\ufeff]",
         "",
         text,
     )
 
-    # Convert punctuation between letters to spaces
-    text = re.sub(
-        r"[\W_]+",
-        " ",
-        text,
-    )
+    # Replace punctuation with spaces
+    text = re.sub(r"[\W_]+", " ", text)
 
-    # Collapse repeated characters:
-    # fuuuck -> fuck
-    # boooosda -> bosda
+    # Remove repeated letters
     text = re.sub(
         r"(.)\1{2,}",
         r"\1",
         text,
     )
 
-    # Detect spaced-out words:
-    # b o s d a -> bosda
+    # Join spaced letters:
+    # f u c k -> fuck
     words = text.split()
-
-    normalized_words = []
+    result = []
 
     i = 0
 
     while i < len(words):
         current = words[i]
 
-        # Join sequences of single letters:
-        # b o s d a
         if len(current) == 1:
             combined = current
             j = i + 1
@@ -132,24 +127,23 @@ def normalize_text(text):
                 j += 1
 
             if len(combined) >= 3:
-                normalized_words.append(
-                    combined
-                )
+                result.append(combined)
                 i = j
                 continue
 
-        normalized_words.append(current)
+        result.append(current)
         i += 1
 
-    return " ".join(normalized_words).strip()
+    return " ".join(result)
 
-def contains_bad_word(text):
+
+def contains_bad_word(text: str):
     normalized = normalize_text(text)
 
     for word in BAD_WORDS:
         pattern = (
             r"(?<!\w)"
-            + re.escape(word)
+            + re.escape(word.lower())
             + r"(?!\w)"
         )
 
@@ -158,6 +152,10 @@ def contains_bad_word(text):
 
     return None
 
+
+# ============================================================
+# DATABASE
+# ============================================================
 
 async def badwords_enabled(chat_id):
     db = await get_db()
@@ -169,10 +167,7 @@ async def badwords_enabled(chat_id):
     if not data:
         return True
 
-    return data.get(
-        "badwords",
-        True,
-    )
+    return data.get("badwords", True)
 
 
 async def set_badwords(chat_id, enabled):
@@ -233,38 +228,70 @@ async def unauthorize_user(chat_id, user_id):
     return result.deleted_count > 0
 
 
-async def is_admin(client, message):
-    if not message.from_user:
+# ============================================================
+# ADMIN CHECK
+# ============================================================
+
+async def is_admin(client, chat_id, user_id):
+    try:
+        member = await client.get_chat_member(
+            chat_id,
+            user_id,
+        )
+
+        if member.status == ChatMemberStatus.OWNER:
+            return True
+
+        if member.status != ChatMemberStatus.ADMINISTRATOR:
+            return False
+
+        privileges = member.privileges
+
+        if not privileges:
+            return False
+
+        return all([
+            privileges.can_delete_messages,
+            privileges.can_restrict_members,
+            privileges.can_promote_members,
+            privileges.can_change_info,
+            privileges.can_invite_users,
+        ])
+
+    except Exception:
         return False
 
-    member = await client.get_chat_member(
-        message.chat.id,
-        message.from_user.id,
-    )
 
-    return member.status in (
-        ChatMemberStatus.ADMINISTRATOR,
-        ChatMemberStatus.OWNER,
-    )
-
+# ============================================================
+# HANDLERS
+# ============================================================
 
 def register_badword_handlers(app):
 
-    # ─────────────────────────────
+    print("🤬 Registering bad-word handlers...")
+
+    # --------------------------------------------------------
     # /badwords
-    # ─────────────────────────────
+    # --------------------------------------------------------
 
     @app.on_message(
         filters.command("badwords"),
         group=22,
     )
-    async def badwords_settings(
-        client,
-        message: Message,
-    ):
+    async def badwords_command(client, message: Message):
+
+        print(
+            f"🤬 /badwords received | "
+            f"chat={message.chat.id}"
+        )
+
+        if not message.from_user:
+            return
+
         if not await is_admin(
             client,
-            message,
+            message.chat.id,
+            message.from_user.id,
         ):
             await message.reply_text(
                 "❌ **Admins only.**"
@@ -284,13 +311,12 @@ def register_badword_handlers(app):
             )
 
             await message.reply_text(
-                "🤬 **Automatic Bad-Word Filter**\n\n"
+                "🤬 **Bad-Word Filter**\n\n"
                 f"Status: **{status}**\n\n"
                 "Use:\n"
                 "`/badwords on`\n"
                 "`/badwords off`"
             )
-
             return
 
         option = message.command[1].lower()
@@ -303,7 +329,12 @@ def register_badword_handlers(app):
             )
 
             await message.reply_text(
-                "🤬 **Automatic bad-word filter enabled.**"
+                "🤬 **Bad-word filter enabled.**"
+            )
+
+            print(
+                f"🤬 Badwords ON | "
+                f"chat={message.chat.id}"
             )
 
         elif option == "off":
@@ -314,7 +345,12 @@ def register_badword_handlers(app):
             )
 
             await message.reply_text(
-                "🤬 **Automatic bad-word filter disabled.**"
+                "🤬 **Bad-word filter disabled.**"
+            )
+
+            print(
+                f"🤬 Badwords OFF | "
+                f"chat={message.chat.id}"
             )
 
         else:
@@ -325,24 +361,23 @@ def register_badword_handlers(app):
                 "`/badwords off`"
             )
 
-    # ─────────────────────────────
+    # --------------------------------------------------------
     # /auth
-    # ─────────────────────────────
+    # --------------------------------------------------------
 
     @app.on_message(
-        filters.command(
-            "auth",
-            prefixes="/",
-        ),
+        filters.command("auth"),
         group=24,
     )
-    async def authorize_command(
-        client,
-        message: Message,
-    ):
+    async def auth_command(client, message: Message):
+
+        if not message.from_user:
+            return
+
         if not await is_admin(
             client,
-            message,
+            message.chat.id,
+            message.from_user.id,
         ):
             await message.reply_text(
                 "❌ **Admins only.**"
@@ -352,13 +387,11 @@ def register_badword_handlers(app):
         if not message.reply_to_message:
             await message.reply_text(
                 "⚠️ **Reply to a user with:**\n\n"
-                "`/auth@missnexorabot`"
+                "`/auth`"
             )
             return
 
-        target = (
-            message.reply_to_message.from_user
-        )
+        target = message.reply_to_message.from_user
 
         if not target:
             await message.reply_text(
@@ -373,35 +406,26 @@ def register_badword_handlers(app):
 
         await message.reply_text(
             "🔓 **User authorized.**\n\n"
-            f"👤 {target.mention}\n"
-            "They can now use detected "
-            "bad words without being punished."
+            f"👤 {target.mention}"
         )
 
-        print(
-            f"🔓 Bad-word authorization | "
-            f"user={target.id} | "
-            f"chat={message.chat.id}"
-        )
-
-    # ─────────────────────────────
+    # --------------------------------------------------------
     # /unauth
-    # ─────────────────────────────
+    # --------------------------------------------------------
 
     @app.on_message(
-        filters.command(
-            "unauth",
-            prefixes="/",
-        ),
+        filters.command("unauth"),
         group=24,
     )
-    async def unauthorize_command(
-        client,
-        message: Message,
-    ):
+    async def unauth_command(client, message: Message):
+
+        if not message.from_user:
+            return
+
         if not await is_admin(
             client,
-            message,
+            message.chat.id,
+            message.from_user.id,
         ):
             await message.reply_text(
                 "❌ **Admins only.**"
@@ -411,18 +435,13 @@ def register_badword_handlers(app):
         if not message.reply_to_message:
             await message.reply_text(
                 "⚠️ **Reply to a user with:**\n\n"
-                "`/unauth@missnexorabot`"
+                "`/unauth`"
             )
             return
 
-        target = (
-            message.reply_to_message.from_user
-        )
+        target = message.reply_to_message.from_user
 
         if not target:
-            await message.reply_text(
-                "❌ I couldn't identify that user."
-            )
             return
 
         removed = await unauthorize_user(
@@ -437,82 +456,158 @@ def register_badword_handlers(app):
             )
         else:
             await message.reply_text(
-                "ℹ️ This user was not authorized."
+                "ℹ️ **This user was not authorized.**"
             )
 
-    # ─────────────────────────────
-    # AUTOMATIC DETECTOR
-    # ─────────────────────────────
+    # --------------------------------------------------------
+    # /authusers
+    # --------------------------------------------------------
+
+    @app.on_message(
+        filters.command("authusers"),
+        group=24,
+    )
+    async def authusers_command(client, message: Message):
+
+        if not message.from_user:
+            return
+
+        if not await is_admin(
+            client,
+            message.chat.id,
+            message.from_user.id,
+        ):
+            await message.reply_text(
+                "❌ **Admins only.**"
+            )
+            return
+
+        db = await get_db()
+
+        users = await db["badword_auth"].find(
+            {"chat_id": message.chat.id}
+        ).to_list(length=1000)
+
+        if not users:
+            await message.reply_text(
+                "🔐 **Authorized Users**\n\n"
+                "No users are currently authorized."
+            )
+            return
+
+        lines = [
+            "🔐 **Authorized Users**",
+            "",
+        ]
+
+        for index, user in enumerate(users, start=1):
+            user_id = user.get("user_id")
+
+            if user_id:
+                lines.append(
+                    f"{index}. `{user_id}`"
+                )
+
+        await message.reply_text(
+            "\n".join(lines)
+        )
+
+    # --------------------------------------------------------
+    # AUTOMATIC BAD-WORD DETECTOR
+    # --------------------------------------------------------
 
     @app.on_message(
         filters.group & filters.text,
         group=25,
     )
-    async def detect_bad_words(
-        client,
-        message: Message,
-    ):
+    async def detect_bad_words(client, message: Message):
+
+        print(
+            f"🔎 Badword scanner received message | "
+            f"chat={message.chat.id}"
+        )
+
         if not message.from_user:
+            print("⚠️ No from_user")
             return
 
-        enabled = await badwords_enabled(
-            message.chat.id
-        )
+        text = message.text or message.caption or ""
 
-        if not enabled:
-            return
+        print(f"📝 Text received: {text!r}")
 
-        # Authorized users are exempt.
-        if await is_authorized(
-            message.chat.id,
-            message.from_user.id,
-        ):
-            return
-
-        detected = contains_bad_word(
-            message.text or ""
-        )
-
-        if not detected:
+        if not text:
+            print("⚠️ Empty text")
             return
 
         try:
-            await message.delete()
+            enabled = await badwords_enabled(message.chat.id)
+            print(f"⚙️ Badwords enabled: {enabled}")
 
-            await add_warning(
+            if not enabled:
+                return
+
+            # Bot owner is always exempt from bad-word detection
+            if message.from_user.id == 8677960406:
+                print(
+                    f"👑 Bot owner exempted: "
+                    f"{message.from_user.id}"
+                )
+                return
+
+            if await is_authorized(
                 message.chat.id,
                 message.from_user.id,
-                "Automatic bad-word filter",
-            )
+            ):
+                print(
+                    f"🔓 Authorized user: "
+                    f"{message.from_user.id}"
+                )
+                return
 
-            warnings = await get_warnings(
-                message.chat.id,
-                message.from_user.id,
-            )
+            detected = contains_bad_word(text)
 
-            count = len(warnings)
+            print(f"🔍 Detection result: {detected!r}")
 
-            await client.send_message(
-                message.chat.id,
-                "⚠️ **Bad language detected.**\n\n"
-                f"👤 {message.from_user.mention}\n"
-                f"📊 Warnings: **{count}/5**\n"
-                "📝 Reason: `Bad language`",
-            )
+            if not detected:
+                return
 
             print(
-                f"🤬 Bad word detected | "
-                f"user={message.from_user.id} | "
-                f"word={detected} | "
-                f"warnings={count}"
+                f"🚨 BAD WORD DETECTED: "
+                f"{detected} | "
+                f"user={message.from_user.id}"
             )
+
+            await message.delete()
+
+            print("🗑️ Message deleted")
+
+            warning_message = await client.send_message(
+                message.chat.id,
+                "⚠️ **Bad language detected.**\n"
+                f"👤 {message.from_user.mention}",
+                reply_markup=InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton(
+                            "➕ Add Me",
+                            url=f"https://t.me/{client.me.username}?startgroup=true"
+                        )
+                    ]
+                ])
+            )
+
+            await asyncio.sleep(10)
+
+            try:
+                await warning_message.delete()
+            except Exception:
+                pass
+
+            print("✅ Warning message sent")
 
         except Exception as e:
             print(
-                f"❌ Bad-word error: "
+                f"❌ BADWORD ERROR: "
                 f"{type(e).__name__}: {e}"
             )
 
-    print(
-        "🤬 Automatic bad-word handlers loaded"
-    )
+    print("🤬 Bad-word handlers loaded successfully")

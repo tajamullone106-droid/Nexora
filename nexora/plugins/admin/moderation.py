@@ -75,15 +75,30 @@ def register_admin_handlers(app):
         return None
 
     async def is_target_admin(client, message, user_id):
-        member = await client.get_chat_member(
-            message.chat.id,
-            user_id,
-        )
+        try:
+            member = await client.get_chat_member(
+                message.chat.id,
+                user_id,
+            )
 
-        return member.status in (
-            ChatMemberStatus.ADMINISTRATOR,
-            ChatMemberStatus.OWNER,
-        )
+            return member.status in (
+                ChatMemberStatus.ADMINISTRATOR,
+                ChatMemberStatus.OWNER,
+            )
+
+        except Exception as e:
+            if "USER_NOT_PARTICIPANT" in str(e):
+                print(
+                    f"ℹ️ Target is no longer in group | "
+                    f"user={user_id}"
+                )
+                return False
+
+            print(
+                f"⚠️ Admin check failed | "
+                f"user={user_id} | {e}"
+            )
+            return False
 
     # ─────────────────────────────
     # BAN
@@ -539,65 +554,10 @@ def register_admin_handlers(app):
         if not await check_admin(client, message):
             return
 
-        # /purge N
-        if message.command and len(message.command) > 1:
-            try:
-                count = int(message.command[1])
-            except ValueError:
-                await message.reply_text(
-                    "⚠️ **Usage:** `/purge 20`"
-                )
-                return
-
-            if count < 1 or count > 100:
-                await message.reply_text(
-                    "⚠️ **Choose a number between 1 and 100.**"
-                )
-                return
-
-            try:
-                messages = []
-
-                async for msg in client.get_chat_history(
-                    message.chat.id,
-                    limit=count + 1,
-                ):
-                    messages.append(msg.id)
-
-                await client.delete_messages(
-                    message.chat.id,
-                    messages,
-                )
-
-                confirmation = await client.send_message(
-                    message.chat.id,
-                    f"🧹 **Purged {len(messages)} messages.**"
-                )
-
-                import asyncio
-                await asyncio.sleep(3)
-                await confirmation.delete()
-
-                print(
-                    f"✅ Purged {len(messages)} messages "
-                    f"from {message.chat.id}"
-                )
-
-            except Exception as e:
-                print(f"❌ Purge error: {e}")
-                await message.reply_text(
-                    "❌ **Failed to purge messages.**\n"
-                    "Make sure Nexora can delete messages."
-                )
-
-            return
-
-        # Reply-based purge
         if not message.reply_to_message:
             await message.reply_text(
-                "⚠️ **Usage:**\n"
-                "• `/purge 20` — delete latest 20 messages\n"
-                "• Reply to a message with `/purge` — delete from that message onward"
+                "⚠️ **Reply to the first message you want "
+                "to delete with `/purge`.**"
             )
             return
 
@@ -605,23 +565,43 @@ def register_admin_handlers(app):
             start_id = message.reply_to_message.id
             end_id = message.id
 
+            if start_id >= end_id:
+                await message.reply_text(
+                    "⚠️ **Invalid message range.**"
+                )
+                return
+
             message_ids = list(
                 range(start_id, end_id + 1)
             )
 
+            print(
+                f"🧹 Purging messages "
+                f"{start_id} → {end_id}"
+            )
+
             await client.delete_messages(
-                message.chat.id,
-                message_ids,
+                chat_id=message.chat.id,
+                message_ids=message_ids,
             )
 
             print(
-                f"✅ Purged messages {start_id}-{end_id} "
+                f"✅ Purged {len(message_ids)} messages "
                 f"from {message.chat.id}"
             )
 
         except Exception as e:
-            print(f"❌ Purge error: {e}")
-    # ─────────────────────────────
+            print(
+                f"❌ Purge error: "
+                f"{type(e).__name__}: {e}"
+            )
+
+            await message.reply_text(
+                "❌ **Failed to purge messages.**\n\n"
+                "Make sure Nexora has **Delete Messages** "
+                "permission in the group."
+            )
+
     # DELETE
     # ─────────────────────────────
     @app.on_message(filters.command("del"))
